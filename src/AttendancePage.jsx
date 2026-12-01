@@ -113,6 +113,9 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
   const [imports, setImports] = useState([]);
   const [loadingImports, setLoadingImports] = useState(false);
   const [activeSection, setActiveSection] = useState("upload");
+  // 🆕 1 ธ.ค.69 ลาป่วยต้องแนบใบรับรองแพทย์/ใบนัดแพทย์ทุกครั้ง (เจ้าของสั่ง)
+  const [sickFile, setSickFile] = useState(null);
+  const [sickHasDoc, setSickHasDoc] = useState(false);   // วันนั้นมีใบลาป่วยที่แนบไฟล์ไว้แล้ว
   const [conflictRows, setConflictRows] = useState(null); // 🔧 v3 [import guard] modal เตือนทับ
   // 🆕 v4 [device map] ตารางจับคู่เลขเครื่องสแกนนิ้ว → รหัสพนักงาน (อ่านจาก DB: device_user_map)
   const [deviceMap, setDeviceMap] = useState({});
@@ -313,6 +316,8 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
       hr_extra_note: log.hr_extra_note || "",
     });
     setEditMsg(null);
+    setSickFile(null);
+    setSickHasDoc(false);
     loadLeaveBalance(log);
   };
 
@@ -324,7 +329,7 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
     const [balRes, existRes] = await Promise.all([
       supabase.from("leave_balances").select("*")
         .eq("employee_id", log.employee_id).eq("year", cy).maybeSingle(),
-      supabase.from("leave_requests").select("leave_type, hours")
+      supabase.from("leave_requests").select("leave_type, hours, receipt_url")
         .eq("employee_id", log.employee_id).eq("leave_date", log.work_date),
     ]);
     const bal = balRes.data;
@@ -332,6 +337,7 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
     const personalQuota = bal ? Number(bal.personal_quota) : 3;
     let sickUsed        = bal ? Number(bal.sick_used)      : 0;
     let personalUsed    = bal ? Number(bal.personal_used)  : 0;
+    setSickHasDoc((existRes.data || []).some(r => r.leave_type === "sick" && r.receipt_url));
     for (const r of (existRes.data || [])) {
       const d = r.hours ? 0.5 : 1;
       if (r.leave_type === "sick") sickUsed -= d; else personalUsed -= d;
@@ -409,6 +415,29 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
         setSavingEdit(false);
         return;
       }
+    }
+
+    // 🆕 1 ธ.ค.69 ลาป่วย (เต็ม/ครึ่งวัน) ต้องแนบใบรับรองแพทย์/ใบนัดแพทย์ทุกครั้ง
+    //   ใช้ไฟล์เดิมได้เฉพาะตอนแก้วันเดิมโดยไม่เปลี่ยนโน้ต (ถ้าโน้ตเปลี่ยน ใบลาเดิมจะถูกถอนทิ้ง)
+    const isSickLeave = leavePreset && leavePreset.leaveType === "sick";
+    const keepOldSickDoc = sickHasDoc && (editRow.hr_note || "") === (storedNote || "");
+    if (isSickLeave && !sickFile && !keepOldSickDoc) {
+      setEditMsg({ type: "error", text:
+        "❌ ลาป่วยต้องแนบใบรับรองแพทย์ หรือใบนัดแพทย์ · ถ้ายังไม่มีเอกสาร ให้ลงเป็น “ขาดงาน” ไปก่อน แล้วค่อยกด “ขอแก้ไข” พร้อมแนบเอกสารทีหลัง" });
+      setSavingEdit(false);
+      return;
+    }
+    let sickDocPath = null, sickDocKb = null;
+    if (isSickLeave && sickFile) {
+      const ext = (String(sickFile.name || "").split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+      const path = `leave/${editRow.employee_id}/${editRow.work_date}_sick_${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage.from("receipts").upload(path, sickFile, { upsert: false });
+      if (upErr) {
+        setEditMsg({ type: "error", text: "❌ อัปโหลดใบรับรองแพทย์ไม่สำเร็จ: " + upErr.message + " — ยังไม่ได้บันทึกอะไร" });
+        setSavingEdit(false);
+        return;
+      }
+      sickDocPath = path; sickDocKb = Math.round(sickFile.size / 1024);
     }
 
     // ล้างเวลา (ไม่มาทำงานเลย) = เฉพาะ ลา/ขาด "ทั้งวัน" เท่านั้น
@@ -495,6 +524,12 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
           const { data: exist } = await supabase.from("leave_requests")
             .select("id").eq("employee_id", editRow.employee_id)
             .eq("leave_date", editRow.work_date).limit(1);
+          if (exist && exist.length > 0 && sickDocPath) {
+            // ใบลาวันนี้มีอยู่แล้ว (แก้วันเดิม) → ผูกไฟล์ใหม่เข้าใบเดิม
+            const { error: rcErr } = await supabase.from("leave_requests")
+              .update({ receipt_url: sickDocPath, receipt_size_kb: sickDocKb }).eq("id", exist[0].id);
+            if (rcErr) throw new Error(rcErr.message);
+          }
           if (!exist || exist.length === 0) {
             const { data: bal } = await supabase.from("leave_balances")
               .select("*").eq("employee_id", editRow.employee_id).eq("year", cy).maybeSingle();
@@ -508,6 +543,8 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
               is_within_quota: remain >= deductDays,
               deduct_amount: 0,
               note: (storedNote || "") + " (จากบันทึกเวลา)",
+              receipt_url: sickDocPath,
+              receipt_size_kb: sickDocKb,
             });
             // ❗ ห้ามกลืน error เงียบ — เคส 7 ก.ค.69 RLS บล็อกแล้วไม่มีใครรู้ ต้องมาคีย์ซ้ำ
             if (leaveErr) throw new Error(leaveErr.message);
@@ -1142,6 +1179,26 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
                   style={{ width:"100%", padding:"8px 10px", border:"1.5px solid #e2e8f0",
                     borderRadius:8, fontSize:14, boxSizing:"border-box" }} />
               </div>
+
+              {/* ── 🆕 1 ธ.ค.69 ใบรับรองแพทย์/ใบนัดแพทย์ (บังคับเมื่อเลือกลาป่วย) ── */}
+              {HR_NOTE_PRESETS.some(p => p.leaveType === "sick" && p.value === baseNoteOf(editValues.hr_note)) && (
+                <div style={{ marginBottom:8, padding:"8px 10px", background: (sickFile || sickHasDoc) ? "#f0fdf4" : "#fef2f2",
+                  borderRadius:8, border:`1.5px dashed ${(sickFile || sickHasDoc) ? "#86efac" : "#fca5a5"}` }}>
+                  <label style={{ display:"block", fontSize:13, fontWeight:700, color:"#334155", marginBottom:4 }}>
+                    🩺 ใบรับรองแพทย์ / ใบนัดแพทย์ <span style={{ color:"#dc2626" }}>(บังคับ)</span>
+                  </label>
+                  <label style={{ display:"block", fontSize:13, color:"#2563eb", cursor:"pointer", textDecoration:"underline" }}>
+                    <input type="file" accept="image/*,application/pdf" style={{ display:"none" }}
+                      onChange={e => setSickFile(e.target.files[0] || null)} />
+                    {sickFile ? `✅ ${sickFile.name}` : (sickHasDoc ? "✅ แนบไว้แล้ว · แตะเพื่อเปลี่ยนไฟล์" : "📎 แตะเพื่อแนบรูป / PDF")}
+                  </label>
+                  {!sickFile && !sickHasDoc && (
+                    <div style={{ fontSize:11, color:"#991b1b", marginTop:4 }}>
+                      ยังไม่มีเอกสาร → ลงเป็น “ขาดงาน” ไปก่อน แล้วกด “ขอแก้ไข” พร้อมแนบทีหลัง
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* ── ช่องหักเพิ่ม (ออกระหว่างวัน / ลารายชั่วโมง) ── */}
               <div style={{ marginBottom:8, padding:"8px 10px",

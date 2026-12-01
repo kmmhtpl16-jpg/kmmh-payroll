@@ -230,7 +230,7 @@ export default function LeavePage({ role }) {
     if (!selectedEmp)  { setMsg({ type:"error", text:"เลือกพนักงานก่อน" }); return; }
     if (!leaveDate)    { setMsg({ type:"error", text:"เลือกวันที่ลาก่อน" }); return; }
     if (needsReceipt && !receiptFile) {
-      setMsg({ type:"error", text:"ต้องแนบเอกสาร/รูป (ป่วย/กิจ บังคับ)" }); return;
+      setMsg({ type:"error", text: isSick ? "ลาป่วยต้องแนบใบรับรองแพทย์ หรือใบนัดแพทย์" : "ต้องแนบเอกสาร/รูป (ป่วย/กิจ บังคับ)" }); return;
     }
 
     setSaving(true); setMsg(null);
@@ -487,7 +487,7 @@ export default function LeavePage({ role }) {
           {!isAbsent && (
             <div style={{ marginBottom:16 }}>
               <label style={labelStyle}>
-                📎 เอกสาร/รูป
+                {isSick ? "🩺 ใบรับรองแพทย์ / ใบนัดแพทย์" : "📎 เอกสาร/รูป"}
                 {needsReceipt
                   ? <span style={{ color:C.sick, marginLeft:4 }}>(บังคับ)</span>
                   : <span style={{ color:C.muted, marginLeft:4 }}>(ไม่บังคับ)</span>
