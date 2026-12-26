@@ -607,7 +607,7 @@ export default function WeeklySummaryPage({ role }) {
 }
 
 const s = {
-  page: { maxWidth:1000, margin:"0 auto" },
+  page: { maxWidth:1640, margin:"0 auto" },
   topBar: { display:"flex", alignItems:"flex-end", gap:12, marginBottom:12,
     flexWrap:"wrap", background:"#fff", padding:16, borderRadius:12,
     boxShadow:"0 1px 4px rgba(0,0,0,0.08)" },

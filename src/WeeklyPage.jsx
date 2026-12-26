@@ -894,7 +894,7 @@ export default function WeeklyPage({ role }) {
                   <table style={s.table}>
                     <thead><tr>
                       {["รหัส","ชื่อ","ประเภท","วันทำ","ค่าแรงรอบนี้","OT/อื่นๆ","เบิกในรอบ","จ่ายเสาร์","เบิกประกันงาน","ยอดโอนรวม",""].map(h => (
-                        <th key={h} style={{ ...s.th, ...(INS_COLS.includes(h) ? s.insCol : {}) }}>{h}</th>
+                        <th key={h} style={{ ...s.th, ...(LEFT_COLS.includes(h) ? {} : { textAlign:"right" }), ...(INS_COLS.includes(h) ? s.insCol : {}) }}>{h}</th>
                       ))}
                     </tr></thead>
                     <tbody>
@@ -997,7 +997,7 @@ export default function WeeklyPage({ role }) {
               <table style={s.table}>
                 <thead><tr>
                   {["รหัส","ชื่อ","รอบจ่าย","สุทธิทั้งเดือน","จ่ายเสาร์แล้ว","จ่ายสิ้นเดือน","เบิกประกันงาน","ยอดโอนรวม",""].map(h => (
-                    <th key={h} style={{ ...s.th, ...(INS_COLS.includes(h) ? s.insCol : {}) }}>{h}</th>
+                    <th key={h} style={{ ...s.th, ...(LEFT_COLS.includes(h) ? {} : { textAlign:"right" }), ...(INS_COLS.includes(h) ? s.insCol : {}) }}>{h}</th>
                   ))}
                 </tr></thead>
                 <tbody>
@@ -1193,6 +1193,7 @@ export default function WeeklyPage({ role }) {
 }
 
 const INS_COLS = ["เบิกประกันงาน", "ยอดโอนรวม"];
+const LEFT_COLS = ["รหัส", "ชื่อ", "ประเภท", "รอบจ่าย"];   // นอกนั้นเป็นตัวเลข หัวคอลัมน์ชิดขวาให้ตรงตัวเลข
 function InsCells({ ins, transfer, total }) {
   return (
     <>
@@ -1450,7 +1451,7 @@ function MiniRow({ label, value, bold, green, red }) {
 }
 
 const s = {
-  page:        { maxWidth:960, margin:"0 auto" },
+  page:        { maxWidth:1640, margin:"0 auto" },
   header:      { display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 },
   title:       { margin:0, fontSize:18, fontWeight:800, color:"#1e3a5f" },
   refreshBtn:  { padding:"6px 14px", borderRadius:8, border:"1px solid #e2e8f0", background:"#f8fafc", cursor:"pointer", fontSize:13 },

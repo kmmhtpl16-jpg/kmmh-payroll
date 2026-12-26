@@ -596,7 +596,7 @@ export default function DeductionsPage({ role }) {
 }
 
 const s = {
-  page:     { maxWidth:960, margin:"0 auto", display:"flex", flexDirection:"column", gap:16 },
+  page:     { maxWidth:1640, margin:"0 auto", display:"flex", flexDirection:"column", gap:16 },
   card:     { background:"#fff", borderRadius:12, padding:16, boxShadow:"0 1px 4px rgba(0,0,0,0.08)" },
   cardTitle:{ margin:"0 0 14px", fontSize:15, fontWeight:700, color:"#1e3a5f" },
   formGrid: { display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:12 },

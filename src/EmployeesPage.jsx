@@ -500,7 +500,7 @@ export default function EmployeesPage({ role, scanPrefill, onPrefillUsed, onDevi
   const totalRefund = (insBalance || 0) + appRefund
 
   return (
-    <div style={{ maxWidth: 900, margin: '0 auto', padding: '1rem', fontFamily: 'sans-serif', fontSize: 14 }}>
+    <div style={{ maxWidth: 1640, margin: '0 auto', padding: '1rem', fontFamily: 'sans-serif', fontSize: 14 }}>
 
       {/* Toast */}
       {toast && (

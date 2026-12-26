@@ -189,7 +189,7 @@ export default function SettingsPage({ role }) {
 }
 
 const s = {
-  page: { maxWidth:760, margin:"0 auto", display:"flex", flexDirection:"column", gap:16 },
+  page: { maxWidth:1100, margin:"0 auto", display:"flex", flexDirection:"column", gap:16 },
   card: { background:"#fff", borderRadius:12, padding:16, boxShadow:"0 1px 4px rgba(0,0,0,0.08)" },
   cardTitle: { margin:"0 0 12px", fontSize:15, fontWeight:700, color:"#1e3a5f" },
   infoBanner: { background:"#eff6ff", border:"1px solid #bfdbfe", borderRadius:8,

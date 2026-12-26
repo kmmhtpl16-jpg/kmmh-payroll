@@ -347,7 +347,7 @@ export default function LeavePage({ role }) {
   const typeLabel = (t) => LEAVE_TYPES.find(x => x.value === t)?.label || t;
 
   return (
-    <div style={{ maxWidth:960, margin:"0 auto" }}>
+    <div style={{ maxWidth:1640, margin:"0 auto" }}>
       {/* ── Header ── */}
       <div style={{ display:"flex", alignItems:"center", gap:12, marginBottom:16 }}>
         <div style={{ width:40, height:40, borderRadius:10,

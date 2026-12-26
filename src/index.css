@@ -55,11 +55,8 @@ body {
 }
 
 #root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
+  width: 100%;
   text-align: center;
-  border-inline: 1px solid var(--border);
   min-height: 100svh;
   display: flex;
   flex-direction: column;
@@ -109,3 +106,43 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+/* ── เมนูซ้ายมือ (26 ธ.ค. 69) · จอ < 900px ซ่อน ใช้แถบบนเดิม ── */
+.pr-shell { display: flex; min-height: 100vh; background: #f0f4f8; }
+.pr-side { display: none; }
+.pr-top { display: flex; }
+@media (min-width: 900px) {
+  .pr-top { display: none; }
+  .pr-shell { text-align: left; }   /* จอกว้าง: ข้อมูลในตารางชิดซ้ายตรงหัวคอลัมน์ (เดิมกึ่งกลางตาม #root) */
+  .pr-side {
+    display: flex; flex-direction: column; flex: none; width: 240px; height: 100vh; position: sticky; top: 0;
+    background: #fbfcfc; border-right: 1px solid #d6dedb; color: #18232b; color-scheme: light; text-align: left;
+    font: 14px/1.45 'Sarabun', 'Leelawadee UI', Tahoma, sans-serif; letter-spacing: 0; box-sizing: border-box;
+  }
+  .pr-side.pr-mini { width: 64px; }
+}
+.pr-side * { box-sizing: border-box; }
+.pr-side svg { width: 20px; height: 20px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.pr-brand { display: flex; align-items: center; gap: 10px; padding: 14px 14px 12px; border-bottom: 1px solid #d6dedb; }
+.pr-logo { width: 34px; height: 34px; border-radius: 9px; background: #1e3a5f; color: #fff; display: grid; place-items: center; font-weight: 700; flex: none; }
+.pr-brand b { display: block; font-size: 15px; line-height: 1.2; }
+.pr-brand small { font-size: 12px; color: #5d6b72; }
+.pr-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
+.pr-gt { font-size: 11px; letter-spacing: .05em; color: #5d6b72; padding: 12px 10px 4px; font-weight: 600; }
+.pr-it { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: transparent; border-radius: 8px; padding: 8px 10px; text-align: left; color: #18232b; font: inherit; cursor: pointer; }
+.pr-it:hover { background: #eef2f8; }
+.pr-it.on { background: #dbe7f6; color: #1e3a5f; font-weight: 700; }
+.pr-it:focus-visible, .pr-out:focus-visible, .pr-tog:focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+.pr-who { border-top: 1px solid #d6dedb; padding: 10px 12px; display: flex; align-items: center; gap: 8px; }
+.pr-who > .pr-txt { flex: 1; min-width: 0; font-weight: 600; }
+.pr-out, .pr-tog { height: 32px; border: 1px solid #d6dedb; background: #fff; border-radius: 7px; display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; font: inherit; color: #18232b; cursor: pointer; }
+.pr-out { color: #b91c1c; border-color: #fecaca; }
+.pr-side .pr-out svg, .pr-side .pr-tog svg { width: 16px; height: 16px; }
+.pr-mini .pr-txt { display: none; }
+.pr-mini .pr-gt { height: 1px; padding: 0; margin: 8px 6px; background: #d6dedb; font-size: 0; }
+.pr-mini .pr-gt:first-child { display: none; }
+.pr-mini .pr-brand { justify-content: center; padding: 14px 0 12px; }
+.pr-mini .pr-it { justify-content: center; padding: 9px 0; }
+.pr-mini .pr-who { flex-direction: column; padding: 10px 0; }
+.pr-mini .pr-tog svg { transform: rotate(180deg); }
+@media print { .pr-side { display: none !important; } .pr-shell { display: block; } }

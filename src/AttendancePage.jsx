@@ -1289,7 +1289,7 @@ export default function AttendancePage({ role, onAddFromScanner, linkedHint, onH
 }
 
 const s = {
-  page: { maxWidth:960, margin:"0 auto" },
+  page: { maxWidth:1640, margin:"0 auto" },
   sectionTabs: { display:"flex", gap:8, marginBottom:12, flexWrap:"wrap" },
   secTab: { padding:"8px 18px", borderRadius:8, border:"1.5px solid #e2e8f0",
     background:"#fff", cursor:"pointer", fontWeight:600, fontSize:14, color:"#64748b" },

@@ -391,7 +391,7 @@ export default function InsurancePage({ role }) {
           <button className="ins-btn ins-btn--primary" disabled={saving} onClick={() => sendBatch(pending)}>{saving ? "กำลังส่ง..." : "ส่งซ้ำ (ไม่ลงซ้ำ)"}</button>
         </div>
       )}
-      <div className={cart.length ? "ins-layout ins-layout--cart" : "ins-layout"}>
+      <div className="ins-cq"><div className={cart.length ? "ins-layout ins-layout--cart" : "ins-layout"}>
       {/* table */}
       <div className="ins-table-wrap">
         <table className="ins-table">
@@ -400,9 +400,9 @@ export default function InsurancePage({ role }) {
               <th>รหัส</th>
               <th>ชื่อ</th>
               <th>ระดับ/เดือน</th>
-              <th>เริ่มประจำ</th>
+              <th className="ins-col-opt">เริ่มประจำ</th>
               <th className="ins-col-right">ยอดคงเหลือ</th>
-              <th>สถานะ</th>
+              <th className="ins-col-opt">สถานะ</th>
               <th>จัดการ</th>
             </tr>
           </thead>
@@ -422,13 +422,13 @@ export default function InsurancePage({ role }) {
                   <td>
                     <span className="ins-level">{emp.insurance_level === "none" ? "ไม่หักแล้ว" : `฿${emp.insurance_level}/เดือน`}</span>
                   </td>
-                  <td className="ins-date">{fmtDate(emp.permanent_start_date)}</td>
+                  <td className="ins-date ins-col-opt">{fmtDate(emp.permanent_start_date)}</td>
                   <td className="ins-col-right">
                     <span className={`ins-balance ${bal === 0 ? "ins-balance--zero" : ""}`}>
                       ฿{fmtMoney(bal)}
                     </span>
                   </td>
-                  <td>
+                  <td className="ins-col-opt">
                     {!isResigned && !stopped && (
                       <span className="ins-badge ins-badge--ok">กำลังสะสม</span>
                     )}
@@ -528,7 +528,7 @@ export default function InsurancePage({ role }) {
           </fieldset>
         </div>
       )}
-      </div>
+      </div></div>
 
       {/* ── รายการรอโอน ── */}
       {waiting.length > 0 && (
@@ -692,7 +692,7 @@ export default function InsurancePage({ role }) {
       )}
 
       <style>{`
-        .ins-page { padding: 24px; font-family: 'Sarabun', sans-serif; }
+        .ins-page { max-width:1640px; margin:0 auto; padding: 16px; text-align:left; font-family: 'Sarabun', sans-serif; }
         .ins-loading { display:flex; flex-direction:column; align-items:center; padding:80px; gap:12px; color:#6b7280; }
         .ins-spinner { width:32px; height:32px; border:3px solid #e5e7eb; border-top-color:#6366f1; border-radius:50%; animation:spin .7s linear infinite; }
         @keyframes spin { to { transform:rotate(360deg); } }
@@ -712,9 +712,15 @@ export default function InsurancePage({ role }) {
         .ins-pending { display:flex; flex-wrap:wrap; gap:10px; align-items:center; background:#fef3c7; border:1px solid #fcd34d; color:#92400e; font-weight:600; font-size:14px; border-radius:10px; padding:10px 14px; margin-bottom:14px; }
         .ins-layout { display:block; }
         .ins-layout--cart { display:grid; grid-template-columns:minmax(0,1fr) 460px; gap:18px; align-items:start; }
-        @media (max-width:1100px) { .ins-layout--cart { grid-template-columns:minmax(0,1fr); } .ins-cart { position:static !important; max-height:none !important; } .ins-actions { flex-wrap:nowrap !important; } .ins-badge { white-space:nowrap; } }
+        /* วัดจากพื้นที่จริงของหน้า (ไม่ใช่ความกว้างจอ เพราะมีเมนูซ้าย): แคบลง → ตะกร้าแคบ → ซ่อนเริ่มประจำ/สถานะ → ตะกร้าลงล่าง */
+        .ins-cq { container-type:inline-size; }
+        @container (max-width:1330px) { .ins-layout--cart { grid-template-columns:minmax(0,1fr) 368px; } }
+        @container (max-width:1240px) { .ins-layout--cart .ins-col-opt { display:none; } }
+        @container (max-width:1020px) { .ins-layout--cart { grid-template-columns:minmax(0,1fr); } .ins-layout--cart .ins-col-opt { display:table-cell; } }
         .ins-btn--incart { background:#dcfce7; color:#166534; border:1px solid #86efac; }
         .ins-cart { background:#fff; border:2px solid #0ea5e9; border-radius:12px; overflow:hidden; position:sticky; top:12px; max-height:calc(100vh - 24px); overflow-y:auto; }
+        @container (max-width:1020px) { .ins-cart { position:static; max-height:none; } }
+        @media print { .ins-cart { position:static; max-height:none; overflow:visible; } }
         .ins-cart-head { background:#0ea5e9; color:#fff; font-weight:700; font-size:16px; padding:12px 16px; display:flex; justify-content:space-between; }
         .ins-cart-body { border:0; margin:0; padding:12px 16px 16px; min-width:0; }
         .ins-cart-row { display:grid; grid-template-columns:minmax(80px,1fr) 110px minmax(80px,120px) 26px; gap:8px; align-items:start; padding:8px 0; border-bottom:1px solid #f1f5f9; }
@@ -744,7 +750,7 @@ export default function InsurancePage({ role }) {
         .ins-table td { padding:10px 12px; border-bottom:1px solid #f3f4f6; vertical-align:middle; }
         .ins-table tr:last-child td { border-bottom:none; }
         .ins-table tr:hover td { background:#fafafa; }
-        .ins-col-right { text-align:right; }
+        .ins-col-right, .ins-table th.ins-col-right { text-align:right; }
 
         .ins-row--resigned td { opacity:.6; }
         .ins-code { font-family:monospace; font-size:12px; color:#6b7280; }
@@ -760,7 +766,8 @@ export default function InsurancePage({ role }) {
         .ins-badge--done    { background:#e0e7ff; color:#3730a3; }
         .ins-badge--resigned{ background:#f3f4f6; color:#6b7280; }
 
-        .ins-actions { display:flex; gap:6px; flex-wrap:wrap; }
+        .ins-actions { display:flex; gap:6px; }
+        .ins-btn, .ins-badge, .ins-level, .ins-name { white-space:nowrap; }
         .ins-btn { padding:5px 12px; border-radius:6px; font-size:13px; font-weight:500; cursor:pointer; border:none; transition:opacity .15s; }
         .ins-btn:disabled { opacity:.4; cursor:not-allowed; }
         .ins-btn--ghost     { background:transparent; color:#6b7280; border:1px solid #e5e7eb; }

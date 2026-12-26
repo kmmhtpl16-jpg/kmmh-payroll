@@ -576,7 +576,7 @@ export default function ExtraIncomePage({ role }) {
 
 // ── Styles (โทนเขียว) ──
 const S = {
-  wrap: { maxWidth: 760, margin: "0 auto", padding: "1rem" },
+  wrap: { maxWidth: 1100, margin: "0 auto", padding: "1rem" },
   monthBar: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: "#fff", border: "1px solid #e5e7eb", padding: "10px 14px", borderRadius: 10, marginBottom: 16, boxShadow: "0 1px 3px rgba(0,0,0,0.06)" },
   monthBarLabel: { fontSize: "0.95rem", fontWeight: 700, color: GREEN_DARK },
   monthSelect: { padding: "8px 12px", border: "1.5px solid #d1d5db", borderRadius: 8, fontSize: "0.95rem", fontWeight: 600, color: "#15803d", background: "#f0fdf4", cursor: "pointer" },
