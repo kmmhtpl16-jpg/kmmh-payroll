@@ -473,7 +473,8 @@ export default function ExtraIncomePage({ role }) {
             {tripProps[0]?.detail?.cycle ? " · รอบตัด " + tripProps[0].detail.cycle.start + " ถึง " + tripProps[0].detail.cycle.end : ""}
           </div>
           {tripProps.map((p) => (
-            <div key={p.id} style={S.tripRow}>
+            <div key={p.id}>
+            <div style={S.tripRow}>
               <span style={{ fontWeight: 600 }}>{p.nickname || empMap[p.employee_id]?.nickname || "—"}</span>
               <span style={S.tripTag}>{p.trips} เที่ยว</span>
               <span style={S.tripAmt}>{fmt(p.amount)} บาท</span>
@@ -483,6 +484,13 @@ export default function ExtraIncomePage({ role }) {
                   <button style={S.tripOk} onClick={() => reviewTripProp(p)} title="ตรวจแล้ว ซ่อนแถบนี้">✓</button>
                 </span>
               )}
+            </div>
+            {/* บิลที่แอดมิน/เจ้าของแก้ไขเพิ่มเติมในแอปจัดส่ง (มากับ detail.edits) */}
+            {(Array.isArray(p.detail?.edits) ? p.detail.edits : []).map((e, i) => (
+              <div key={i} style={{ fontSize: 12, color: "#8a4d00", background: "#fff7e6", borderRadius: 6, padding: "4px 8px", margin: "2px 0 4px" }}>
+                ✏️ {String(e?.date || "").split("-").reverse().join("/")} · {String(e?.bill || "")} · {String(e?.text || "")}
+              </div>
+            ))}
             </div>
           ))}
           <div style={S.tripFoot}>ℹ️ กด “ใช้ยอดนี้” เพื่อเติมลงฟอร์มด้านบน แล้วตรวจก่อนกดบันทึกรายได้</div>
