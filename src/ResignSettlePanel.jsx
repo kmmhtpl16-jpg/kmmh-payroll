@@ -92,6 +92,18 @@ export function ResignSettleChip({ emp, voucher, onOpen }) {
 }
 
 // หน้าต่างเคลียเงิน
+// 🆕 เบิกประกันงานแบบโอนที่ยังไม่จ่ายของคนนี้ · stuck = งวดปิดแล้วแต่ยังไม่เข้าใบ (โอนตามรอบไม่ได้แล้ว ต้องคืนกระปุกก่อน)
+async function loadInsPending(empId) {
+  const { data, error } = await supabase.from("insurance_payouts")
+    .select("id, amount, pay_date, pay_year, pay_month, payout_vouchers(status)").eq("employee_id", empId).eq("status", "waiting").order("id");
+  if (error) throw error;
+  const list = (data || []).filter((x) => x.payout_vouchers?.status !== "approved");
+  if (!list.length) return [];
+  const { data: cl, error: clErr } = await supabase.from("pay_periods").select("year, month").eq("is_closed", true).in("year", list.map((x) => x.pay_year));
+  if (clErr) throw clErr;
+  return list.map((x) => ({ ...x, stuck: x.payout_vouchers?.status !== "submitted" && (cl || []).some((c) => c.year === x.pay_year && c.month === x.pay_month) }));
+}
+
 export function ResignSettleModal({ emp, role, onClose, onDone }) {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -127,9 +139,11 @@ export function ResignSettleModal({ emp, role, onClose, onDone }) {
       }
       const meVoucher = (vs || []).find((v) => (v.kind || "cycle") === "cycle" && !v.cycle_date && ["submitted", "approved"].includes(v.status));
       const meLine = meVoucher ? (meVoucher.lines || []).find((l) => l.employee_id === emp.id && Number(l.to_pay || 0)) : null;
+      // 🆕 เบิกประกันงานแบบโอนที่ยังไม่ถึงวันโอน — ตัดจากกระปุกไปแล้ว จะโอนตามรอบเดิม ไม่รวมในใบนี้
+      const insPending = await loadInsPending(emp.id);
       const voucher = (vs || []).find((v) => v.kind === "resign" && v.employee_id === emp.id) || null;
       if (voucher) { setPayDate(voucher.cycle_date); setPayMethod(voucher.pay_method || "transfer"); setNote(voucher.pay_note || ""); }
-      setCtx({ period: per, rec, satList, satPaid: satList.reduce((s, x) => s + x.amt, 0), extras: ex || [], deds: dd || [], voucher, meLine, meVoucher });
+      setCtx({ period: per, rec, satList, satPaid: satList.reduce((s, x) => s + x.amt, 0), extras: ex || [], deds: dd || [], voucher, meLine, meVoucher, insPending });
     } catch (e) { setErr(e.message); }
     setLoading(false);
   }
@@ -144,6 +158,11 @@ export function ResignSettleModal({ emp, role, onClose, onDone }) {
   async function submit() {
     if (!rec) return;
     if (!payDate) { setErr("ใส่วันที่จ่าย"); return; }
+    // เปิดหน้าค้างไว้นาน รายการประกันอาจเปลี่ยน → เช็กสดก่อนยื่น
+    let live;
+    try { live = await loadInsPending(emp.id); } catch (e) { setErr(e.message); return; }
+    if (JSON.stringify(live) !== JSON.stringify(ctx.insPending)) { setErr("รายการเบิกประกันงานของคนนี้หรือสถานะงวดเปลี่ยนไปแล้ว — ปิดหน้านี้แล้วเปิดใหม่"); return; }
+    if (ctx.insPending.some((x) => x.stuck)) { setErr("มีเบิกประกันงานค้างในงวดที่ปิดแล้ว — ยกเลิกคืนเข้ากระปุกก่อน แล้วคำนวณเงินเดือนใหม่ จึงเคลียเงินได้"); return; }
     if (ctx.meLine) { setErr(`ใบจ่ายสิ้นเดือน ${ctx.meVoucher.voucher_no} มียอดของ ${emp.nickname} อยู่แล้ว ${money(ctx.meLine.to_pay)} — ตีกลับใบสิ้นเดือนก่อน แล้วค่อยเคลียเงิน`); return; }
     setBusy(true); setErr(null);
     const line = {
@@ -250,6 +269,14 @@ export function ResignSettleModal({ emp, role, onClose, onDone }) {
                 <span>{toPay < 0 ? "พนักงานต้องคืนร้าน" : "ยอดเคลียจ่าย"}</span><span>{money(Math.abs(toPay))} บาท</span>
               </div>
             </div>
+
+            {ctx.insPending.length > 0 && (
+              <div style={{ background: "#FAE8FF", borderRadius: 8, padding: "8px 12px", fontSize: 13, color: "#86198F", marginBottom: 10 }}>
+                🐷 มีเบิกประกันงานรอโอน {ctx.insPending.map((x) => `${money(x.amount)} บาท (${toBE(x.pay_date)})`).join(", ")} — {ctx.insPending.some((x) => x.stuck)
+                  ? "⚠️ งวดปิดแล้วแต่ยังไม่ได้เข้าใบจ่าย ให้ไปหน้ากระปุกประกันงาน กด \"ยกเลิก คืนเข้ากระปุก\" ก่อนเคลียเงิน"
+                  : "จะโอนในใบของรอบนั้น ไม่รวมในใบเคลียเงินนี้"}
+              </div>
+            )}
 
             {ctx.meLine && ctx.meVoucher.status === "approved" && (
               <div style={{ background: "#EAF3DE", borderRadius: 8, padding: "8px 12px", marginBottom: 10, fontSize: 12.5, color: "#27500A", fontWeight: 600 }}>

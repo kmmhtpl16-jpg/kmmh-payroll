@@ -10,11 +10,13 @@
 //          (อยู่ใน net_pay แล้ว → สูตรสิ้นเดือน = สุทธิ − เสาร์ นับครั้งเดียว ยอดตรง)
 // 🔧 v5.2: สลิปสิ้นเดือน + ป็อปอัปรายคน โชว์บรรทัด "คืนค่าประกันงาน/ค่าสมัครงาน" (เฉพาะตอนลาออก)
 // 🔧 v5.6: ค่าสมัครงาน 100 บ. หักในรอบเสาร์แรกที่เริ่มงาน (โชว์ในช่อง "เบิกในรอบ")
+// 🆕 26 ธ.ค. 69 เบิกประกันงานแบบโอน: ช่อง "เบิกประกันงาน" + "ยอดโอนรวม" แยกจาก to_pay (ดู insurancePayout.js)
 // 🔧 v5.3: "ลาครึ่งวัน" ตัดออกจากรอบเสาร์ด้วย → ทุกการลาจ่ายสิ้นเดือน (เดิมเฉพาะ ลาป่วย/ลากิจ/ขาด)
 
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "./supabaseClient";
 import AdvanceSummaryCard from "./AdvanceSummaryCard"; import { ResignSettleModal } from "./ResignSettlePanel"; import { paydayCarry } from "./payrollCalc"; import { calcCycleWageForEmployee, isCycleWorkLog, prevCycleOverpay } from "./weeklyCalc"; import { paydayOf, PAYDAY_RULE_START } from "./attendanceLogic";
+import { groupPayouts, withInsurance, insuranceLineFields, lineInsurance, lineTransfer, sumBy } from "./insurancePayout";
 
 const MONTHS_SHORT = ["","ม.ค.","ก.พ.","มี.ค.","เม.ย.","พ.ค.","มิ.ย.","ก.ค.","ส.ค.","ก.ย.","ต.ค.","พ.ย.","ธ.ค."]; const DOW_TH = ["อา.","จ.","อ.","พ.","พฤ.","ศ.","ส."];
 
@@ -102,6 +104,7 @@ export default function WeeklyPage({ role }) {
   const [resignVs,     setResignVs]     = useState({});
   const [settleEmp,    setSettleEmp]    = useState(null);  // 🆕 เปิดหน้าต่างเคลียเงินลาออกจากแถวใบสิ้นเดือน   // 🆕 employee_id → ใบเคลียเงินลาออก (kind=resign)
   const [cycles,       setCycles]       = useState([]);
+  const [insPayouts,   setInsPayouts]   = useState([]);     // 🆕 เบิกประกันงานแบบโอนของเดือนนี้
   const [loading,      setLoading]      = useState(true);
   const [msg,          setMsg]          = useState(null);
   const [detail,       setDetail]       = useState(null);
@@ -120,10 +123,20 @@ export default function WeeklyPage({ role }) {
   const loadAll = useCallback(async () => {
     setLoading(true); setMsg(null);
     try {
+      // 🆕 เบิกประกันงานแบบโอนของเดือนนี้ — โหลดไม่ได้ต้องหยุด ไม่งั้นยอดโอนจะขาดโดยไม่มีใครรู้
+      const { data: ip, error: ipErr } = await supabase.from("insurance_payouts")
+        .select("id, employee_id, amount, cycle_date, pay_date, status, employees(nickname, full_name, emp_type, emp_code, pay_schedule, is_active, resigned_date)")
+        .eq("pay_year", year).eq("pay_month", month).eq("status", "waiting");
+      if (ipErr) { setPayrolls([]); setCycles([]); throw new Error("โหลดรายการเบิกประกันงานไม่ได้: " + ipErr.message); }
+      setInsPayouts(ip || []);
+
+      const insWait = (ip || []).reduce((t, x) => t + Number(x.amount || 0), 0);
+      const insNote = insWait ? ` · มีเงินประกันงานรอโอน ${fmtInt(insWait)} บาท (${ip.length} รายการ) จะขึ้นในใบจ่ายหลังคำนวณเงินเดือน` : "";
+
       const { data: per } = await supabase
         .from("pay_periods").select("id, year, month, is_closed")
         .eq("year", year).eq("month", month).single();
-      if (!per) { setMsg({ type:"warn", text:"⚠️ ยังไม่มีงวดเดือนนี้" }); setLoading(false); return; }
+      if (!per) { setPayrolls([]); setMsg({ type:"warn", text:"⚠️ ยังไม่มีงวดเดือนนี้" + insNote }); setLoading(false); return; }
       setPeriod(per);
 
       const { data: pr } = await supabase
@@ -132,7 +145,7 @@ export default function WeeklyPage({ role }) {
         .eq("period_id", per.id);
       const sorted = sortByEmpCode(pr || []);
       setPayrolls(sorted);
-      if (!sorted.length) { setMsg({ type:"warn", text:"⚠️ ยังไม่มีผลคำนวณ — กด 'คำนวณเงินเดือน' ก่อน" }); setLoading(false); return; }
+      if (!sorted.length) { setMsg({ type:"warn", text:"⚠️ ยังไม่มีผลคำนวณ — กด 'คำนวณเงินเดือน' ก่อน" + insNote }); setLoading(false); return; }
 
       const empIds   = sorted.map(r => r.employee_id);
       const monthStr = String(month).padStart(2,"0");
@@ -309,7 +322,7 @@ export default function WeeklyPage({ role }) {
     if (!resignVs[empId]) return false;
     const v = vouchers[getCycleKey(cycle)];
     const locked = v && (v.status === "approved" || v.status === "submitted") && Array.isArray(v.lines);
-    return !(locked && v.lines.some(l => l.employee_id === empId));
+    return !(locked && v.lines.some(l => l.employee_id === empId && !l.insurance_only));
   }
 
   function getSaturdayRows(cycle) {
@@ -423,7 +436,17 @@ export default function WeeklyPage({ role }) {
   const grandTotal       = allSaturdayTotal + monthEndTotal + resignTotal;
   const isBalanced       = Math.abs(grandTotal - allNetTotal) < 1;
 
-  function buildLines(rows) {
+  // 🆕 ประกันงานแบบโอน แยกตามรอบ
+  const insGroups = groupPayouts(insPayouts);
+  // รอบที่ยังไม่มีบันทึกเวลา แต่มีคนเบิกประกันรอโอน → โชว์การ์ดให้เห็นยอด (ไม่ใส่ใน cycles เพราะจะไปกระทบการคิดค่าแรง/OT)
+  const satDisplay = [
+    ...cycles.filter(c => !c.isMonthEnd),
+    ...buildCyclesFromCalendar(year, month, new Set(Object.keys(insGroups)))
+      .filter(c => !c.isMonthEnd && insGroups[toLocalDateStr(c.dateTo)] && !cycles.some(x => !x.isMonthEnd && x.toDay === c.toDay))
+      .map(c => ({ ...c, insOnly: true })),
+  ].sort((a, b) => a.toDay - b.toDay);
+
+  function buildLines(rows, payDate) {
     return rows.map(row => ({
       employee_id: row.record.employee_id,
       emp_code:    row.record.employees?.emp_code,
@@ -433,6 +456,7 @@ export default function WeeklyPage({ role }) {
       ot:          row.extra || 0,
       advance:     row.advAmt,  to_pay: row.toPay,
       income_items: row.income_items || [],
+      ...insuranceLineFields(row, payDate),
     }));
   }
   function genVoucherNo(cycleKey, existingCount) {
@@ -445,7 +469,9 @@ export default function WeeklyPage({ role }) {
     const cycleKey = getCycleKey(cycle);
     const existing = vouchers[cycleKey];
     if (existing && existing.status !== "returned") { setMsg({ type:"warn", text:"⚠️ รอบนี้มีใบเบิกแล้ว" }); return; }
-    const totalAmount = rows.reduce((s,r) => s + r.toPay, 0);
+    const neg = rows.find(r => Number(r.ins || 0) > 0 && Number(r.toPay || 0) < 0);
+    if (neg) { setMsg({ type:"error", text:`⚠️ ${neg.record.employees?.nickname}: ค่าแรงรอบนี้ติดลบ โอนรวมประกันงานไม่ได้ ให้ยกเลิกรายการรอโอนของคนนี้ก่อน แล้วเบิกเป็นเงินสดแทน` }); return; }
+    const totalAmount = sumBy(rows, "transfer");   // เงินออกจริง = ค่าแรง + ประกันงานที่โอน
     setSubmitting(cycleKey);
     try {
       const payload = {
@@ -453,7 +479,7 @@ export default function WeeklyPage({ role }) {
         cycle_date: isMonthEnd ? null : toLocalDateStr(cycle.dateTo),
         voucher_no: existing?.voucher_no || genVoucherNo(cycleKey, Object.keys(vouchers).length),
         status: "submitted", total_amount: totalAmount,
-        employee_count: rows.length, lines: buildLines(rows),
+        employee_count: rows.length, lines: buildLines(rows, insGroups[cycleKey]?.payDate),
         submitted_at: new Date().toISOString(),
       };
       let error;
@@ -558,6 +584,13 @@ export default function WeeklyPage({ role }) {
 
     const money = (n) => Number(n||0).toLocaleString("th-TH",{ minimumFractionDigits:2, maximumFractionDigits:2 });
     const esc   = (str) => String(str==null?"":str).replace(/[&<>]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;" }[c]));
+
+    // 🆕 เบิกประกันงาน (เงินของพนักงานเอง ไม่ใช่รายได้) + ยอดโอนรวม
+    function insRows(l) {
+      if (!(lineInsurance(l) > 0)) return "";
+      return `<div class="row"><span>+ เบิกเงินประกันงาน</span><span class="green">${money(lineInsurance(l))}</span></div>
+        <div class="row total"><span>ยอดโอนรวม${l.pay_date ? ` (${toBE(l.pay_date)})` : ""}</span><span>${money(lineTransfer(l))}</span></div>`;
+    }
 
     function slipRows(l) {
       const incItems = (l.income_items || []).filter(it => Number(it.amount) > 0);
@@ -665,6 +698,7 @@ export default function WeeklyPage({ role }) {
           <div class="line"></div>
           ${rfNote}
           <div class="row total"><span>รับสิ้นเดือน</span><span>${m0(mEnd)}</span></div>
+          ${insRows(l)}
           ${accSection}`;
       }
       const ot  = Number(l.ot||0);
@@ -674,7 +708,8 @@ export default function WeeklyPage({ role }) {
         ${ot  > 0 ? `<div class="row"><span>OT / รายได้อื่นๆ</span><span class="green">${money(ot)}</span></div>` : ""}
         ${adv > 0 ? `<div class="row"><span>เบิกในรอบ</span><span class="red">(${money(adv)})</span></div>` : ""}
         <div class="line"></div>
-        <div class="row total"><span>จ่ายจริง</span><span>${money(l.to_pay)}</span></div>
+        <div class="row total"><span>${lineInsurance(l) > 0 ? "ค่าแรงรอบนี้สุทธิ" : "จ่ายจริง"}</span><span>${money(l.to_pay)}</span></div>
+        ${insRows(l)}
         ${extraSection}`;
     }
 
@@ -827,12 +862,14 @@ export default function WeeklyPage({ role }) {
       )}
 
       {/* รอบเสาร์ */}
-      {!loading && cycles.filter(c => !c.isMonthEnd).map((cycle, ci) => {
+      {!loading && payrolls.length > 0 && satDisplay.map((cycle, ci) => {
         const cycleKey   = getCycleKey(cycle);
-        const rows       = getSaturdayRows(cycle);
-        const voucher    = vouchers[cycleKey];
-        const totalPay   = rows.reduce((s,r) => s + r.toPay, 0);
         const isMerged   = cycleKey === mergedCycleKey;
+        const insGroup   = isMerged ? null : insGroups[cycleKey];
+        const rows       = withInsurance(cycle.insOnly ? [] : getSaturdayRows(cycle), insGroup, payrolls);
+        const voucher    = vouchers[cycleKey];
+        const totalPay   = sumBy(rows, "toPay"), totalIns = sumBy(rows, "ins"), totalTransfer = sumBy(rows, "transfer");
+        const notYet     = cycle.insOnly && toLocalDateStr(new Date()) <= cycleKey;
         const statusInfo = isMerged ? { text: "💜 รวมจ่ายในใบสิ้นเดือน", bg: "#ede9fe", color: "#5b21b6" }
                          : voucher ? STATUS_LABEL[voucher.status] : null; const isCollapsed = collapsed[cycleKey] !== undefined ? collapsed[cycleKey] : (voucher?.status === "approved");
 
@@ -842,6 +879,7 @@ export default function WeeklyPage({ role }) {
               <div>
                 <span style={s.cycleLabel}>{isCollapsed ? "▶" : "▼"} รอบที่ {ci+1}</span>
                 <span style={s.cycleDates}>{DOW_TH[cycle.dateFrom.getDay()]} {fmtDate(cycle.dateFrom)} – {DOW_TH[cycle.dateTo.getDay()]} {fmtDate(cycle.dateTo)}</span>
+                {insGroup && <span style={s.payDate}>🐷 โอนประกันงาน {toBE(insGroup.payDate)}</span>}
               </div>
               <span style={{ ...s.statusBadge,
                 background: statusInfo?.bg || "#f1f5f9",
@@ -855,17 +893,18 @@ export default function WeeklyPage({ role }) {
               : <div style={{ overflowX:"auto" }}>
                   <table style={s.table}>
                     <thead><tr>
-                      {["รหัส","ชื่อ","ประเภท","วันทำ","ค่าแรงรอบนี้","OT/อื่นๆ","เบิกในรอบ","จ่ายเสาร์",""].map(h => (
-                        <th key={h} style={s.th}>{h}</th>
+                      {["รหัส","ชื่อ","ประเภท","วันทำ","ค่าแรงรอบนี้","OT/อื่นๆ","เบิกในรอบ","จ่ายเสาร์","เบิกประกันงาน","ยอดโอนรวม",""].map(h => (
+                        <th key={h} style={{ ...s.th, ...(INS_COLS.includes(h) ? s.insCol : {}) }}>{h}</th>
                       ))}
                     </tr></thead>
                     <tbody>
-                      {rows.map(({ record:r, workDays, wage, extra, advAmt, advItems, toPay }) => (
+                      {rows.map(({ record:r, workDays, wage, extra, advAmt, advItems, toPay, ins, transfer, insOnly }) => (
                         <tr key={r.employee_id} style={s.tr}>
                           <td style={{ ...s.td, color:"#94a3b8", fontSize:12 }}>{r.employees?.emp_code}</td>
                           <td style={{ ...s.td, fontWeight:700 }}>
                             {r.employees?.nickname}
                             {r.has_review && <span style={{ marginLeft:4, fontSize:11 }}>⚠️</span>}
+                            {insOnly && <span style={s.insTag}>เฉพาะประกันงาน</span>}
                           </td>
                           <td style={{ ...s.td, color:"#64748b" }}>
                             {r.employees?.emp_type === "permanent" ? "ประจำ" : "ทดลอง"}
@@ -881,9 +920,10 @@ export default function WeeklyPage({ role }) {
                           <td style={{ ...s.td, textAlign:"right", fontWeight:700, fontSize:15, color:"#1e3a5f" }}>
                             {fmtInt(toPay)}
                           </td>
+                          <InsCells ins={ins} transfer={transfer} />
                           <td style={{ ...s.td, textAlign:"center" }}>
                             <button
-                              onClick={() => setDetail({ record:r, workDays, wage, extra, advAmt, advItems, toPay, cycleLabel:`รอบที่ ${ci+1}`, cycleFrom: cycle.dateFrom, cycleTo: cycle.dateTo })}
+                              onClick={() => setDetail({ record:r, workDays, wage, extra, advAmt, advItems, toPay, ins, transfer, cycleLabel:`รอบที่ ${ci+1}`, cycleFrom: cycle.dateFrom, cycleTo: cycle.dateTo })}
                               style={s.glassBtn}>🔍</button>
                           </td>
                         </tr>
@@ -892,7 +932,8 @@ export default function WeeklyPage({ role }) {
                     <tfoot>
                       <tr style={{ background:"#f0f4f8" }}>
                         <td style={s.td} colSpan={7}><span style={{ fontWeight:700 }}>รวม</span></td>
-                        <td style={{ ...s.td, textAlign:"right", fontWeight:800, fontSize:17, color:"#1e3a5f" }}>{fmtInt(totalPay)}</td>
+                        <td style={{ ...s.td, textAlign:"right", fontWeight:800, fontSize:15, color:"#1e3a5f" }}>{fmtInt(totalPay)}</td>
+                        <InsCells ins={totalIns} transfer={totalTransfer} total />
                         <td style={s.td} />
                       </tr>
                     </tfoot>
@@ -906,9 +947,11 @@ export default function WeeklyPage({ role }) {
                   💜 <b>รอบนี้จบตรงวันสิ้นเดือน — ไม่ต้องยื่นใบรอบนี้</b> ยอดในตารางนี้รวมอยู่ในช่อง "จ่ายสิ้นเดือน" แล้ว
                   ยื่นใบสิ้นเดือนใบเดียว และโอนครั้งเดียวต่อคน (ตารางนี้ไว้ดูประกอบ)
                 </div>
+              : notYet && !voucher
+              ? <div style={{ ...s.emptyMsg, borderTop:"1px solid #f1f5f9" }}>รอบนี้ยังไม่มีบันทึกเวลาทำงาน — ลงเวลาก่อนจึงยื่นใบได้ (กันค่าแรงตกใบ) ยอดประกันงานรออยู่ในรอบนี้แล้ว</div>
               : <>{voucher && <VoucherInfo voucher={voucher} />}
             <VoucherActions role={role} cycleKey={cycleKey} voucher={voucher} rows={rows} locked={period?.is_closed}
-              totalPay={totalPay} submitting={submitting} approving={approving}
+              totalPay={totalTransfer} totalIns={totalIns} submitting={submitting} approving={approving}
               onSubmit={() => submitVoucher(cycle, rows, false)}
               onApprove={() => approveVoucher(cycleKey)}
               onReturn={() => setReturnModal({ cycleKey })}
@@ -927,8 +970,10 @@ export default function WeeklyPage({ role }) {
         }));
         // 1 ต.ค.69: คนที่เคลียลาออกไปแล้ว (มีใบลาออก) และสิ้นเดือนไม่มียอดต้องจ่าย → ไม่ต้องโชว์/ไม่ใส่ในใบเบิกสิ้นเดือน
         //   (เคสพี ก.ย.69: ค่าเที่ยว 410 จ่ายไปกับใบลาออกแล้ว แต่ใบสิ้นเดือนยังมีบรรทัดค่าเที่ยวซ้ำ ทำให้การ์ดตรวจค่าเที่ยวเห็นเป็น 820)
+        const meGroup  = insGroups["month_end"];
         const meHidden = meRowsAll.filter(x => resignVs[x.record.employee_id] && Math.abs(x.toPay) < 1);
-        const meRows   = meRowsAll.filter(x => !meHidden.includes(x));
+        const meRows   = withInsurance(meRowsAll.filter(x => !meHidden.includes(x)), meGroup, payrolls);
+        const meIns = sumBy(meRows, "ins"), meTransfer = parseFloat((monthEndTotal + meIns).toFixed(2));
         const voucherMe  = vouchers["month_end"];
         const statusInfo = voucherMe ? STATUS_LABEL[voucherMe.status] : null; const meCollapsed = collapsed["month_end"] !== undefined ? collapsed["month_end"] : (voucherMe?.status === "approved");
 
@@ -938,6 +983,7 @@ export default function WeeklyPage({ role }) {
               <div>
                 <span style={s.cycleLabel}>{meCollapsed ? "▶" : "▼"} 💜 จ่ายสิ้นเดือน</span>
                 <span style={s.cycleDates}>{mergedCycleKey ? "รวมรอบเสาร์สุดท้ายแล้ว · " : ""}ส่วนที่เหลือ = สุทธิทั้งเดือน − จ่ายเสาร์แล้ว</span>
+                {meGroup && <span style={s.payDate}>🐷 โอนประกันงาน {toBE(meGroup.payDate)}</span>}
               </div>
               <span style={{ ...s.statusBadge,
                 background: statusInfo?.bg || "#f1f5f9",
@@ -950,12 +996,12 @@ export default function WeeklyPage({ role }) {
             <div style={{ overflowX:"auto" }}>
               <table style={s.table}>
                 <thead><tr>
-                  {["รหัส","ชื่อ","รอบจ่าย","สุทธิทั้งเดือน","จ่ายเสาร์แล้ว","จ่ายสิ้นเดือน",""].map(h => (
-                    <th key={h} style={s.th}>{h}</th>
+                  {["รหัส","ชื่อ","รอบจ่าย","สุทธิทั้งเดือน","จ่ายเสาร์แล้ว","จ่ายสิ้นเดือน","เบิกประกันงาน","ยอดโอนรวม",""].map(h => (
+                    <th key={h} style={{ ...s.th, ...(INS_COLS.includes(h) ? s.insCol : {}) }}>{h}</th>
                   ))}
                 </tr></thead>
                 <tbody>
-                  {meRows.map(({ record:r, toPay }) => {
+                  {meRows.map(({ record:r, toPay, ins, transfer }) => {
                     const isME     = r.employees?.pay_schedule === "end_of_month";
                     const net      = r.net_pay ?? (r.total_income||0)-(r.total_deduct||0);
                     const satTotal = getEmpSaturdayTotal(r);
@@ -989,8 +1035,9 @@ export default function WeeklyPage({ role }) {
                         <td style={{ ...s.td, textAlign:"right", fontWeight:700, fontSize:15, color:"#4c1d95" }}>
                           {fmtInt(toPay)}
                         </td>
+                        <InsCells ins={ins} transfer={transfer} />
                         <td style={{ ...s.td, textAlign:"center" }}>
-                          <button onClick={() => setDetail({ record:r, toPay, satTotal, isMonthEnd:true })}
+                          <button onClick={() => setDetail({ record:r, toPay, satTotal, ins, transfer, isMonthEnd:true })}
                             style={s.glassBtn}>🔍</button>
                         </td>
                       </tr>
@@ -1002,7 +1049,8 @@ export default function WeeklyPage({ role }) {
                     <td style={s.td} colSpan={3}><span style={{ fontWeight:700, color:"#4c1d95" }}>รวม</span></td>
                     <td style={{ ...s.td, textAlign:"right", fontWeight:700 }}>{fmtInt(allNetTotal)}</td>
                     <td style={{ ...s.td, textAlign:"right", fontWeight:700, color:"#0ea5e9" }}>({fmtInt(allSaturdayTotal)})</td>
-                    <td style={{ ...s.td, textAlign:"right", fontWeight:800, fontSize:17, color:"#4c1d95" }}>{fmtInt(monthEndTotal)}</td>
+                    <td style={{ ...s.td, textAlign:"right", fontWeight:800, fontSize:15, color:"#4c1d95" }}>{fmtInt(monthEndTotal)}</td>
+                    <InsCells ins={meIns} transfer={meTransfer} total />
                     <td style={s.td} />
                   </tr>
                 </tfoot>
@@ -1014,7 +1062,7 @@ export default function WeeklyPage({ role }) {
             </div>}
             </div>{!meCollapsed && voucherMe && <VoucherInfo voucher={voucherMe} />}
             {!meCollapsed && <VoucherActions role={role} cycleKey="month_end" voucher={voucherMe} rows={meRows} locked={period?.is_closed}
-              totalPay={monthEndTotal} submitting={submitting} approving={approving}
+              totalPay={meTransfer} totalIns={meIns} submitting={submitting} approving={approving}
               onSubmit={() => {
                 const unsettled = meRows.filter(({ record:r, toPay }) => r.employees?.is_active === false && r.employees?.resigned_date && !resignVs[r.employee_id] && Math.abs(toPay) >= 1);
                 if (unsettled.length && !window.confirm(
@@ -1100,7 +1148,7 @@ export default function WeeklyPage({ role }) {
                         <span style={{ fontWeight:700, color:"#1e293b", minWidth:46 }}>{l.emp_code}</span>
                         <span style={{ color:"#334155" }}>{l.nickname}</span>
                         <span style={{ marginLeft:"auto", fontVariantNumeric:"tabular-nums", color:"#0369a1", fontWeight:600 }}>
-                          {Number(l.to_pay||0).toLocaleString("th-TH")}</span>
+                          {lineTransfer(l).toLocaleString("th-TH")}{lineInsurance(l) > 0 ? " 🐷" : ""}</span>
                       </label>
                     );
                   })}
@@ -1144,10 +1192,23 @@ export default function WeeklyPage({ role }) {
   );
 }
 
+const INS_COLS = ["เบิกประกันงาน", "ยอดโอนรวม"];
+function InsCells({ ins, transfer, total }) {
+  return (
+    <>
+      <td style={{ ...s.td, ...s.insCol, textAlign:"right", fontWeight: total || ins > 0 ? 700 : 400, color: ins > 0 ? "#a21caf" : "#9ca3af" }}>
+        {ins > 0 ? fmtInt(ins) : "—"}
+      </td>
+      <td style={{ ...s.td, ...s.insCol, textAlign:"right", fontWeight:800, fontSize: total ? 17 : 15, color:"#1e3a5f" }}>{fmtInt(transfer)}</td>
+    </>
+  );
+}
+
 function VoucherInfo({ voucher }) {
   const [showLines, setShowLines] = useState(false);
   if (!voucher) return null;
   const lines = voucher.lines || [];
+  const hasIns = lines.some(l => lineInsurance(l) > 0);
   return (
     <div style={{ margin:"8px 12px 0", padding:"10px 12px", background:"#f8fafc",
       borderRadius:10, border:"1px solid #e2e8f0", fontSize:13 }}>
@@ -1166,7 +1227,7 @@ function VoucherInfo({ voucher }) {
         <div style={{ marginTop:8, overflowX:"auto" }}>
           <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12 }}>
             <thead><tr>
-              {["รหัส","ชื่อ","วันทำ","ค่าแรง","OT/อื่นๆ","เบิก","จ่าย"].map(h => (
+              {["รหัส","ชื่อ","วันทำ","ค่าแรง","OT/อื่นๆ","เบิก","จ่าย",...(hasIns ? ["ประกันงาน","โอนรวม"] : [])].map(h => (
                 <th key={h} style={{ padding:"4px 8px", textAlign:h==="รหัส"||h==="ชื่อ"?"left":"right",
                   background:"#f1f5f9", borderBottom:"1px solid #e2e8f0" }}>{h}</th>
               ))}
@@ -1187,6 +1248,10 @@ function VoucherInfo({ voucher }) {
                   <td style={{ padding:"4px 8px", textAlign:"right", fontWeight:700 }}>
                     {Number(l.to_pay||0).toLocaleString("th-TH")}
                   </td>
+                  {hasIns && <>
+                    <td style={{ padding:"4px 8px", textAlign:"right", color:"#a21caf" }}>{lineInsurance(l) > 0 ? lineInsurance(l).toLocaleString("th-TH") : "—"}</td>
+                    <td style={{ padding:"4px 8px", textAlign:"right", fontWeight:700 }}>{lineTransfer(l).toLocaleString("th-TH")}</td>
+                  </>}
                 </tr>
               ))}
             </tbody>
@@ -1197,7 +1262,7 @@ function VoucherInfo({ voucher }) {
   );
 }
 
-function VoucherActions({ role, cycleKey, voucher, rows, totalPay, submitting, approving, onSubmit, onApprove, onReturn, onPrint, purple, locked }) {
+function VoucherActions({ role, cycleKey, voucher, rows, totalPay, totalIns, submitting, approving, onSubmit, onApprove, onReturn, onPrint, purple, locked }) {
   const status   = voucher?.status;
   const btnColor = purple ? "#7c3aed" : "#1e3a5f";
   return (
@@ -1229,7 +1294,7 @@ function VoucherActions({ role, cycleKey, voucher, rows, totalPay, submitting, a
           <button onClick={onPrint} style={{ ...s.markBtn, background:"#0369a1" }}>🖨️ พิมพ์ slip</button>
         </>
       )}
-      <span style={{ fontSize:12, color:"#94a3b8", marginLeft:"auto" }}>รวม {fmtInt(totalPay)} บาท</span>
+      <span style={{ fontSize:12, color:"#94a3b8", marginLeft:"auto" }}>{totalIns > 0 ? `ค่าแรง ${fmtInt(totalPay - totalIns)} + ประกันงาน ${fmtInt(totalIns)} = โอนรวม ` : "รวม "}{fmtInt(totalPay)} บาท</span>
     </div>
   );
 }
@@ -1266,6 +1331,8 @@ function DetailModal({ detail, onClose }) {
             <div style={{ fontSize:26, fontWeight:800, color: detail.isMonthEnd?"#4c1d95":"#1e3a5f" }}>
               {fmtInt(detail.toPay)} <span style={{ fontSize:14, fontWeight:400 }}>บาท</span>
             </div>
+            {detail.ins > 0 && <div style={{ fontSize:13, marginTop:4, color:"#a21caf", fontWeight:700 }}>
+              + เบิกประกันงาน {fmtInt(detail.ins)} = ยอดโอนรวม {fmtInt(detail.transfer)} บาท</div>}
           </div>
 
           {/* ── สูตรคำนวณรอบเสาร์ ── */}
@@ -1274,7 +1341,7 @@ function DetailModal({ detail, onClose }) {
               border:"1px solid #e2e8f0", fontSize:13 }}>
               <div style={{ fontWeight:700, color:"#374151", marginBottom:8 }}>📐 วิธีคิดรอบนี้</div>
               <CalcRow label="ค่าแรงปกติทั้งเดือน" value={fmtInt(r.base_wage)} unit="บาท" />
-              <CalcRow label={`÷ วันทำงาน (${r.work_days} วัน)`} value={fmt(r.base_wage / r.work_days)} unit="บาท/วัน" />
+              <CalcRow label={`÷ วันทำงาน (${r.work_days} วัน)`} value={fmt(r.work_days ? r.base_wage / r.work_days : 0)} unit="บาท/วัน" />
               <CalcRow label={`× วันทำในรอบนี้ (${detail.workDays} วัน)`} value={fmt(detail.wage)} unit="บาท" highlight />
               {(detail.extra > 0 || detail.advAmt > 0) && (
                 <>
@@ -1393,6 +1460,9 @@ const s = {
   cycleHeader: { display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", background:"#1e3a5f", color:"#fff" },
   cycleLabel:  { fontWeight:800, fontSize:14, marginRight:10 },
   cycleDates:  { fontSize:13, color:"#93c5fd" },
+  insCol:      { background:"#fdf4ff" },
+  insTag:      { marginLeft:6, fontSize:11, fontWeight:700, padding:"2px 8px", borderRadius:20, background:"#ede9fe", color:"#5b21b6" },
+  payDate:     { marginLeft:10, fontSize:12, fontWeight:700, padding:"2px 9px", borderRadius:20, background:"#fae8ff", color:"#86198f" },
   statusBadge: { fontSize:12, padding:"3px 10px", borderRadius:20, fontWeight:700 },
   emptyMsg:    { color:"#9ca3af", padding:"12px 16px", fontSize:13, margin:0 },
   table:       { width:"100%", borderCollapse:"collapse", fontSize:13 },

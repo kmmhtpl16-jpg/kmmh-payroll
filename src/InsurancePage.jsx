@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { supabase } from "./supabaseClient";
 
 // ── helpers ────────────────────────────────────────────────────
@@ -14,6 +14,21 @@ function monthLabel(y, m) {
   const names = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
   return `${names[m - 1]} ${y + 543}`;
 }
+
+const PENDING_KEY = "kmmh-payroll-ins-pending:";   // ต่อท้ายด้วยเลขตะกร้า — เปิดหลายแท็บก็ไม่ทับกัน
+const readPending = () => {
+  try {
+    const k = Object.keys(localStorage).find(x => x.startsWith(PENDING_KEY));
+    return k ? JSON.parse(localStorage.getItem(k)) : null;
+  } catch { return null; }
+};
+const beDate = (iso) => { if (!iso) return "—"; const [y, m, d] = iso.split("-"); return `${d}/${m}/${Number(y) + 543}`; };
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+// รอบจ่าย: เสาร์ dd/mm/yyyy หรือ เงินเดือน (สิ้นเดือน) ธ.ค. 2569
+const roundLabel = (r) => r.cycle_date ? `รอบเสาร์ ${beDate(r.cycle_date)}` : `เงินเดือน ${monthLabel(r.year ?? r.pay_year, r.month ?? r.pay_month)}`;
 
 // สร้าง list เดือน ตั้งแต่ fromDate ถึงปัจจุบัน
 function monthsBetween(fromDateStr) {
@@ -44,7 +59,7 @@ export default function InsurancePage({ role }) {
 
   // modal state
   const [modal, setModal]         = useState(null);
-  // modal types: 'backfill' | 'withdraw' | 'refund' | 'history'
+  // modal types: 'backfill' | 'refund' | 'history'
 
   // selected employee for modal
   const [selEmp, setSelEmp]       = useState(null);
@@ -54,14 +69,27 @@ export default function InsurancePage({ role }) {
   const [backfillPreview, setBackfillPreview] = useState([]); // months to insert
   const [existingMonths, setExistingMonths]   = useState(new Set()); // "YYYY-M" ที่มีแล้ว
 
-  // withdraw form
-  const [wdAmount, setWdAmount]   = useState("");
-  const [wdNote, setWdNote]       = useState("");
+  // 🆕 26 ธ.ค. 69 ตะกร้าเบิกหลายคน + เลือกเงินสด/โอน
+  const sendingRef = useRef(false);                    // กันกดส่งรัว (state ยังไม่ทันเปลี่ยน)
+  const [cart, setCart]           = useState([]);      // [{ id, amount, note }]
+  const [cartId, setCartId]       = useState(() => crypto.randomUUID());   // เลขตะกร้า กันกดซ้ำ
+  const [method, setMethod]       = useState("");      // "" | cash | transfer
+  // ส่งไปแล้วเน็ตหลุด ไม่รู้ผล → เก็บคำขอเดิมไว้ (รอดแม้โหลดหน้าใหม่) ต้องส่งซ้ำด้วยเลขเดิมให้รู้ผลก่อน จึงเบิกใหม่ได้
+  const [pending, setPending]     = useState(readPending);
+  const [rounds, setRounds]       = useState([]);      // รอบจ่ายที่เลือกได้
+  const [roundKey, setRoundKey]   = useState("");
+  const [payDate, setPayDate]     = useState("");      // HR กำหนดเอง เช่น ร้านหยุดสิ้นเดือน → 29/12
+  const [payouts, setPayouts]     = useState([]);      // รายการเบิกแบบโอน
 
   // refund: ใช้ยอดทั้งหมด อัตโนมัติ
 
   // ── load ──────────────────────────────────────────────────────
   useEffect(() => { loadAll(); }, []);
+  useEffect(() => {
+    const onStorage = () => { if (!sendingRef.current) setPending(readPending()); };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   async function loadAll() {
     setLoading(true);
@@ -86,6 +114,17 @@ export default function InsurancePage({ role }) {
         .select("id, year, month")
         .order("year").order("month");
       if (e3) throw e3;
+
+      const [rd, po] = await Promise.all([
+        supabase.rpc("ins_payout_rounds"),
+        supabase.from("insurance_payouts")
+          .select("id, employee_id, amount, cycle_date, pay_year, pay_month, pay_date, status, created_at, employees(nickname, emp_code, resigned_date), payout_vouchers(voucher_no, status)")
+          .eq("status", "waiting").order("pay_date").order("created_at"),
+      ]);
+      if (rd.error) throw rd.error;
+      if (po.error) throw po.error;
+      setRounds(rd.data || []);
+      setPayouts(po.data || []);
 
       // คำนวณ balance รายคน
       const bal = {};
@@ -149,11 +188,15 @@ export default function InsurancePage({ role }) {
     setBackfillPreview(preview);
   }
 
-  function openWithdraw(emp) {
-    setSelEmp(emp);
-    setWdAmount("");
-    setWdNote("");
-    setModal("withdraw");
+  function toggleCart(emp) {
+    setCart(c => c.some(x => x.id === emp.id) ? c.filter(x => x.id !== emp.id) : [...c, { id: emp.id, amount: "", note: "" }]);
+  }
+  const editCart = (id, patch) => setCart(c => c.map(x => x.id === id ? { ...x, ...patch } : x));
+  function pickRound(r) {
+    setRoundKey(r.key);
+    const today = todayStr();
+    const d = r.pay_date || r.nominal;      // ตั้งต้นตามรอบ (หรือวันที่ตั้งไว้แล้วของรอบนั้น) แล้ว HR แก้เองได้
+    setPayDate(d < today ? today : d);
   }
 
   function openRefund(emp) {
@@ -207,33 +250,83 @@ export default function InsurancePage({ role }) {
     }
   }
 
-  // ── save withdraw ─────────────────────────────────────────────
-  async function saveWithdraw() {
-    const amt = Number(wdAmount);
-    const bal = balances[selEmp.id] || 0;
-    if (!amt || amt <= 0) { showMsg("err", "ระบุจำนวนให้ถูกต้อง"); return; }
-    if (amt > bal) { showMsg("err", `เบิกไม่ได้เกินยอดคงเหลือ (${fmtMoney(bal)} บ.)`); return; }
+  // ── ส่งตะกร้าเบิก (สำเร็จทั้งชุดหรือไม่ลงเลย — ฐานข้อมูลตรวจซ้ำทุกข้อ) ──
+  const cartRows = cart.map(x => {
+    const emp = employees.find(e => e.id === x.id) || {};
+    const bal = balances[x.id] || 0, amt = Number(x.amount);
+    const err = !(amt > 0) ? "ใส่ยอด" : amt > bal + 0.001 ? "เกินยอดคงเหลือ"
+      : Math.abs(amt * 100 - Math.round(amt * 100)) > 1e-6 ? "ทศนิยมไม่เกิน 2 ตำแหน่ง" : "";
+    return { ...x, emp, bal, amt: amt > 0 ? amt : 0, err };
+  });
+  const cartTotal = cartRows.reduce((s, x) => s + x.amt, 0);
+  const selRound  = rounds.find(r => r.key === roundKey && !r.blocked);
+  const cartReady = !pending && cartRows.length > 0 && cartRows.every(x => !x.err)
+    && (method === "cash" || (method === "transfer" && !!selRound && !!payDate));
 
+  function clearCart() {
+    setCart([]); setMethod(""); setRoundKey(""); setPayDate(""); setCartId(crypto.randomUUID());
+  }
+
+  async function submitCart() {
+    if (!cartReady || saving || sendingRef.current) return;
+    const how = method === "cash" ? "จ่ายเงินสด (คิวเงินสดย่อย)" : `โอนวันที่ ${beDate(payDate)} พร้อม${roundLabel(selRound)}`;
+    if (!window.confirm(`เบิกเงินประกันงาน ${cartRows.length} คน รวม ${fmtMoney(cartTotal)} บาท\n`
+      + cartRows.map(x => `• ${x.emp.nickname} ${fmtMoney(x.amt)}`).join("\n") + `\n\n${how}\n\nยืนยันส่ง?`)) return;
+    // แท็บอื่นอาจมีตะกร้าที่เน็ตหลุดค้างอยู่ — ต้องรู้ผลใบนั้นก่อน
+    const stuck = readPending();
+    if (stuck) { setPending(stuck); showMsg("err", "มีตะกร้าก่อนหน้าที่ยังไม่รู้ผล — กด \"ส่งซ้ำ\" ในแถบสีเหลืองก่อน"); return; }
+    await sendBatch({
+      p_batch: cartId,
+      p_items: cartRows.map(x => ({ employee_id: x.id, amount: x.amt, note: x.note.trim() || null })),
+      p_method: method,
+      p_round: method === "transfer" ? selRound.key : null,
+      p_pay_date: method === "transfer" ? payDate : null,
+    });
+  }
+
+  async function sendBatch(req) {
+    if (sendingRef.current) return;
+    // เก็บคำขอไว้ก่อนส่ง — เก็บไม่ได้ห้ามส่ง (เน็ตหลุดแล้วจะไม่รู้ว่าส่งอะไรไป เสี่ยงเบิกซ้ำ)
+    try { localStorage.setItem(PENDING_KEY + req.p_batch, JSON.stringify(req)); }
+    catch { showMsg("err", "เบราว์เซอร์นี้เก็บข้อมูลไม่ได้ (อาจเปิดโหมดส่วนตัวหรือพื้นที่เต็ม) — ยังไม่ได้ส่ง ให้เปิดด้วยหน้าต่างปกติ"); return; }
+    sendingRef.current = true;
+    setSaving(true);
+    const done = () => { localStorage.removeItem(PENDING_KEY + req.p_batch); setPending(readPending()); };  // รู้ผลแล้ว ลบเฉพาะตะกร้านี้
+    let error;
+    try { ({ error } = await supabase.rpc("ins_withdraw_batch", req)); }
+    catch (e) { error = e; }
+    const total = req.p_items.reduce((s, x) => s + Number(x.amount), 0);
+    if (!error) {
+      done();
+      if (req.p_batch === cartId) clearCart();
+      showMsg("ok", `ส่งเบิก ${req.p_items.length} คน ${fmtMoney(total)} บ. แล้ว · ${req.p_method === "cash" ? "เงินสด (คิวเงินสดย่อย)" : "โอนวันที่ " + beDate(req.p_pay_date)}`);
+    } else if (/^(P0001|2\w{4}|42\w{3}|40001|40P01|57014|PGRST[1-9]\d\d)$/.test(error.code || "")) { // รหัสที่ฐานปฏิเสธแน่นอน = ไม่ได้ลง · รหัสอื่นถือว่าไม่รู้ผล
+      done();
+      showMsg("err", "ยังไม่ได้บันทึก: " + error.message);
+    } else {                          // เน็ตหลุด = ไม่รู้ผล
+      setPending(req);
+      showMsg("err", "เน็ตหลุดระหว่างส่ง ยังไม่รู้ผล — กดปุ่ม \"ส่งซ้ำ\" ในแถบสีเหลือง (ไม่ลงซ้ำ)");
+    }
+    sendingRef.current = false;
+    setSaving(false);
+    loadAll();
+  }
+
+  async function cancelPayout(p) {
+    if (!window.confirm(`ยกเลิกเบิกของ ${p.employees?.nickname} ${fmtMoney(p.amount)} บาท?\nเงินจะกลับเข้ากระปุก และเก็บประวัติไว้`)) return;
     setSaving(true);
     try {
-      const { error } = await supabase.from("insurance_ledger").insert({
-        employee_id: selEmp.id,
-        entry_date: new Date().toISOString().slice(0, 10),
-        entry_type: "withdraw",
-        amount: -amt,
-        method: "cash",
-        note: wdNote || "เบิกเงินประกันงาน",
-      });
+      const { error } = await supabase.rpc("ins_payout_cancel", { p_id: p.id });
       if (error) throw error;
-      showMsg("ok", `บันทึกเบิก ${fmtMoney(amt)} บ. สำเร็จ`);
-      closeModal();
+      showMsg("ok", `ยกเลิกแล้ว คืน ${fmtMoney(p.amount)} บ. เข้ากระปุก ${p.employees?.nickname}`);
       loadAll();
     } catch (err) {
-      showMsg("err", "บันทึกไม่ได้: " + err.message);
+      showMsg("err", err.message);
     } finally {
       setSaving(false);
     }
   }
+  const waiting = payouts.filter(p => p.payout_vouchers?.status !== "approved");
 
   // ── save refund (ลาออก) ───────────────────────────────────────
   async function saveRefund() {
@@ -283,7 +376,7 @@ export default function InsurancePage({ role }) {
       <div className="ins-header">
         <div>
           <h2 className="ins-title">กระปุกประกันงาน</h2>
-          <p className="ins-subtitle">หักเข้าทุกเดือน · เบิกได้ · คืนตอนลาออก</p>
+          <p className="ins-subtitle">หักเข้าทุกเดือน · กด "+ เบิก" ได้หลายคน แล้วส่งทีเดียวจากตะกร้า · คืนตอนลาออก</p>
         </div>
         <div className="ins-summary-box">
           <span className="ins-summary-label">ยอดรวมทั้งหมด</span>
@@ -292,6 +385,13 @@ export default function InsurancePage({ role }) {
         </div>
       </div>
 
+      {pending && (
+        <div className="ins-pending">
+          ⚠️ ตะกร้าที่ส่งครั้งก่อน ({pending.p_items.length} คน · {fmtMoney(pending.p_items.reduce((s, x) => s + Number(x.amount), 0))} บาท) เน็ตหลุด ยังไม่รู้ผล
+          <button className="ins-btn ins-btn--primary" disabled={saving} onClick={() => sendBatch(pending)}>{saving ? "กำลังส่ง..." : "ส่งซ้ำ (ไม่ลงซ้ำ)"}</button>
+        </div>
+      )}
+      <div className={cart.length ? "ins-layout ins-layout--cart" : "ins-layout"}>
       {/* table */}
       <div className="ins-table-wrap">
         <table className="ins-table">
@@ -355,8 +455,9 @@ export default function InsurancePage({ role }) {
                       {!isResigned && !stopped && (
                         <>
                           <button className="ins-btn ins-btn--primary" onClick={() => openBackfill(emp)}>+ เพิ่ม</button>
-                          <button className="ins-btn ins-btn--secondary" onClick={() => openWithdraw(emp)}
-                            disabled={bal <= 0}>เบิก</button>
+                          {cart.some(x => x.id === emp.id)
+                            ? <button className="ins-btn ins-btn--incart" onClick={() => toggleCart(emp)} disabled={saving}>✓ อยู่ในตะกร้า</button>
+                            : <button className="ins-btn ins-btn--secondary" onClick={() => toggleCart(emp)} disabled={bal <= 0 || saving}>+ เบิก</button>}
                           <button className="ins-btn ins-btn--danger" onClick={() => openRefund(emp)}
                             disabled={bal <= 0}>คืน</button>
                         </>
@@ -369,6 +470,89 @@ export default function InsurancePage({ role }) {
           </tbody>
         </table>
       </div>
+
+      {/* ── ตะกร้าเบิก ── */}
+      {cart.length > 0 && (
+        <div className="ins-cart">
+          <div className="ins-cart-head"><span>🧺 ตะกร้าเบิกประกันงาน</span><span>{cart.length} คน</span></div>
+          <fieldset className="ins-cart-body" disabled={saving || !!pending}>
+            {cartRows.map(x => (
+              <div key={x.id} className="ins-cart-row">
+                <div>
+                  <b>{x.emp.nickname}</b>
+                  <div className="ins-cart-sub">คงเหลือ ฿{fmtMoney(x.bal)}</div>
+                </div>
+                <div>
+                  <input type="number" inputMode="decimal" min="0" step="any" placeholder="ยอดเบิก" aria-label={`ยอดเบิกของ ${x.emp.nickname}`}
+                    className={`ins-input ins-cart-amt ${x.amount !== "" && x.err ? "ins-input--bad" : ""}`}
+                    value={x.amount} onChange={e => editCart(x.id, { amount: e.target.value })} />
+                  {x.amount !== "" && x.err && <div className="ins-cart-err">{x.err}</div>}
+                </div>
+                <input type="text" className="ins-input" placeholder="หมายเหตุ" maxLength={200} aria-label={`หมายเหตุของ ${x.emp.nickname}`}
+                  value={x.note} onChange={e => editCart(x.id, { note: e.target.value })} />
+                <button className="ins-cart-x" title="เอาออก" onClick={() => toggleCart(x.emp)}>✕</button>
+              </div>
+            ))}
+            <div className="ins-cart-total"><span>รวม {cart.length} คน</span><span>{fmtMoney(cartTotal)} บาท</span></div>
+
+            <div className="ins-label">จ่ายทางไหน</div>
+            <div className="ins-opts">
+              <button className={`ins-opt ${method === "cash" ? "on" : ""}`} onClick={() => setMethod("cash")}>
+                💵 <b>เงินสด</b><small>เข้าคิวเงินสดย่อยเหมือนเดิม</small></button>
+              <button className={`ins-opt ${method === "transfer" ? "on" : ""}`} onClick={() => setMethod("transfer")}>
+                🏦 <b>โอน</b><small>จ่ายพร้อมเงินเดือน / วันเสาร์</small></button>
+            </div>
+
+            {method === "transfer" && <>
+              <div className="ins-label" style={{ marginTop: 14 }}>จ่ายพร้อมรอบไหน</div>
+              <div className="ins-rounds">
+                {rounds.map(r => (
+                  <button key={r.key} disabled={!!r.blocked} className={`ins-round ${roundKey === r.key ? "on" : ""}`} onClick={() => pickRound(r)}>
+                    {roundLabel(r)}{r.blocked ? ` · ${r.blocked}` : ""}</button>
+                ))}
+              </div>
+              {selRound && <>
+                <label className="ins-label" style={{ marginTop: 14 }}>วันที่จ่ายจริง (HR กำหนดเอง)
+                  <input type="date" className="ins-input" style={{ marginTop: 6 }} min={todayStr()} value={payDate} onChange={e => setPayDate(e.target.value)} />
+                </label>
+                {payDate && <div className="ins-cart-note">
+                  โอนวันที่ <b>{beDate(payDate)}</b> · ยอด {fmtMoney(cartTotal)} บาท ไปรวมในใบ{roundLabel(selRound)} · ไม่เข้าคิวเงินสดย่อย
+                  {selRound.pay_date && selRound.pay_date !== payDate && <div className="ins-cart-err">รอบนี้มีคนรอโอนวันที่ {beDate(selRound.pay_date)} อยู่ จะเปลี่ยนเป็น {beDate(payDate)} ทั้งรอบ</div>}
+                </div>}
+              </>}
+            </>}
+
+            <button className="ins-cart-send" disabled={!cartReady || saving} onClick={submitCart}>
+              {saving ? "กำลังบันทึก..." : `ส่งเบิก ${cart.length} คน · ${fmtMoney(cartTotal)} บาท`}</button>
+            <button className="ins-btn ins-btn--ghost" style={{ width: "100%", marginTop: 8 }} onClick={clearCart}>ล้างตะกร้า</button>
+          </fieldset>
+        </div>
+      )}
+      </div>
+
+      {/* ── รายการรอโอน ── */}
+      {waiting.length > 0 && (
+        <div className="ins-wait">
+          <div className="ins-wait-head">⏳ รายการรอโอน {waiting.length} รายการ · {fmtMoney(waiting.reduce((s, p) => s + Number(p.amount), 0))} บาท</div>
+          <div className="ins-table-wrap"><table className="ins-table">
+            <thead><tr><th>ชื่อ</th><th className="ins-col-right">ยอด</th><th>จ่ายพร้อม</th><th>สถานะ</th><th></th></tr></thead>
+            <tbody>{waiting.map(p => {
+              const inVoucher = p.payout_vouchers?.status === "submitted";
+              const late = !inVoucher && p.pay_date < todayStr();
+              return (
+                <tr key={p.id}>
+                  <td className="ins-name">{p.employees?.nickname}{p.employees?.resigned_date && <span className="ins-badge ins-badge--resigned">ลาออก</span>}</td>
+                  <td className="ins-col-right">{fmtMoney(p.amount)}</td>
+                  <td>{roundLabel(p)}</td>
+                  <td><span className={`ins-badge ${late ? "ins-badge--warn" : "ins-badge--done"}`}>
+                    {late ? "⚠️ เลยวันโอน " : "รอโอน "}{beDate(p.pay_date)}{inVoucher ? ` · ใบ ${p.payout_vouchers.voucher_no} รออนุมัติ` : ""}</span></td>
+                  <td className="ins-col-right">{!inVoucher &&   /* คนลาออก: ฐานข้อมูลยอมเฉพาะงวดปิดแล้ว ไม่งั้นตอบเหตุผลกลับมา */
+                    <button className="ins-btn ins-btn--ghost" disabled={saving} onClick={() => cancelPayout(p)}>ยกเลิก คืนเข้ากระปุก</button>}</td>
+                </tr>);
+            })}</tbody>
+          </table></div>
+        </div>
+      )}
 
       {/* ── MODAL BACKFILL ─────────────────────────────────────── */}
       {modal === "backfill" && selEmp && (
@@ -436,44 +620,6 @@ export default function InsurancePage({ role }) {
         </div>
       )}
 
-      {/* ── MODAL WITHDRAW ─────────────────────────────────────── */}
-      {modal === "withdraw" && selEmp && (
-        <div className="ins-overlay" onClick={closeModal}>
-          <div className="ins-modal ins-modal--sm" onClick={e => e.stopPropagation()}>
-            <div className="ins-modal-header">
-              <h3>เบิกเงินประกันงาน — {selEmp.nickname}</h3>
-              <span className="ins-modal-sub">ยอดคงเหลือ ฿{fmtMoney(balances[selEmp.id] || 0)}</span>
-            </div>
-            <div className="ins-modal-body">
-              <label className="ins-label">จำนวนเงินที่เบิก (บาท)</label>
-              <input
-                type="number"
-                className="ins-input"
-                placeholder="0"
-                value={wdAmount}
-                onChange={e => setWdAmount(e.target.value)}
-                min="1"
-                max={balances[selEmp.id] || 0}
-              />
-              <label className="ins-label" style={{ marginTop: 12 }}>หมายเหตุ</label>
-              <input
-                type="text"
-                className="ins-input"
-                placeholder="เช่น เบิกปีใหม่"
-                value={wdNote}
-                onChange={e => setWdNote(e.target.value)}
-              />
-            </div>
-            <div className="ins-modal-footer">
-              <button className="ins-btn ins-btn--ghost" onClick={closeModal}>ยกเลิก</button>
-              <button className="ins-btn ins-btn--secondary" onClick={saveWithdraw} disabled={saving}>
-                {saving ? "กำลังบันทึก..." : "ยืนยันเบิก"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ── MODAL REFUND ───────────────────────────────────────── */}
       {modal === "refund" && selEmp && (
         <div className="ins-overlay" onClick={closeModal}>
@@ -523,7 +669,7 @@ export default function InsurancePage({ role }) {
                       <div key={r.id} className="ins-hist-row">
                         <span className="ins-hist-date">{fmtDate(r.entry_date)}</span>
                         <span className={`ins-hist-type ins-hist-type--${r.entry_type}`}>
-                          {{ deposit: "ฝาก", withdraw: "เบิก", refund: "คืน" }[r.entry_type]}
+                          {{ deposit: "ฝาก", withdraw: "เบิก", refund: "คืน", adjust: "แก้ไข" }[r.entry_type]}
                         </span>
                         <span className={`ins-hist-amount ${Number(r.amount) < 0 ? "ins-hist-amount--neg" : "ins-hist-amount--pos"}`}>
                           {Number(r.amount) > 0 ? "+" : ""}฿{fmtMoney(r.amount)}
@@ -562,6 +708,35 @@ export default function InsurancePage({ role }) {
         .ins-summary-label { display:block; font-size:12px; color:#6b7280; }
         .ins-summary-amount { display:block; font-size:22px; font-weight:700; color:#16a34a; }
         .ins-summary-count { display:block; font-size:12px; color:#6b7280; }
+
+        .ins-pending { display:flex; flex-wrap:wrap; gap:10px; align-items:center; background:#fef3c7; border:1px solid #fcd34d; color:#92400e; font-weight:600; font-size:14px; border-radius:10px; padding:10px 14px; margin-bottom:14px; }
+        .ins-layout { display:block; }
+        .ins-layout--cart { display:grid; grid-template-columns:minmax(0,1fr) 460px; gap:18px; align-items:start; }
+        @media (max-width:1100px) { .ins-layout--cart { grid-template-columns:minmax(0,1fr); } .ins-cart { position:static !important; max-height:none !important; } .ins-actions { flex-wrap:nowrap !important; } .ins-badge { white-space:nowrap; } }
+        .ins-btn--incart { background:#dcfce7; color:#166534; border:1px solid #86efac; }
+        .ins-cart { background:#fff; border:2px solid #0ea5e9; border-radius:12px; overflow:hidden; position:sticky; top:12px; max-height:calc(100vh - 24px); overflow-y:auto; }
+        .ins-cart-head { background:#0ea5e9; color:#fff; font-weight:700; font-size:16px; padding:12px 16px; display:flex; justify-content:space-between; }
+        .ins-cart-body { border:0; margin:0; padding:12px 16px 16px; min-width:0; }
+        .ins-cart-row { display:grid; grid-template-columns:minmax(80px,1fr) 110px minmax(80px,120px) 26px; gap:8px; align-items:start; padding:8px 0; border-bottom:1px solid #f1f5f9; }
+        .ins-cart-sub { font-size:12px; color:#6b7280; }
+        .ins-cart-amt { text-align:right; font-weight:700; }
+        .ins-input--bad { border-color:#dc2626; }
+        .ins-cart-err { font-size:12px; color:#dc2626; margin-top:3px; }
+        .ins-cart-x { background:none; border:0; color:#dc2626; font-size:17px; cursor:pointer; padding:7px 0; }
+        .ins-cart-total { display:flex; justify-content:space-between; font-size:18px; font-weight:800; padding:12px 0; }
+        .ins-opts { display:flex; gap:10px; }
+        .ins-opt { flex:1; text-align:left; background:#fff; border:2px solid #e2e8f0; border-radius:10px; padding:10px 12px; cursor:pointer; font:inherit; font-size:14px; color:#111827; }
+        .ins-opt small { display:block; font-size:12px; color:#6b7280; margin-top:2px; }
+        .ins-opt.on { border-color:#7c3aed; background:#f5f3ff; }
+        .ins-rounds { display:flex; flex-wrap:wrap; gap:8px; }
+        .ins-round { background:#fff; border:1.5px solid #cbd5e1; border-radius:9px; padding:8px 11px; font:inherit; font-size:13px; cursor:pointer; color:#111827; }
+        .ins-round.on { background:#7c3aed; border-color:#7c3aed; color:#fff; font-weight:700; }
+        .ins-round:disabled { background:#f1f5f9; color:#94a3b8; border-style:dashed; cursor:not-allowed; }
+        .ins-cart-note { margin-top:10px; background:#f5f3ff; color:#4c1d95; border-radius:8px; padding:9px 11px; font-size:13px; }
+        .ins-cart-send { width:100%; margin-top:14px; background:#7c3aed; color:#fff; border:0; border-radius:9px; padding:12px; font:inherit; font-size:16px; font-weight:700; cursor:pointer; }
+        .ins-cart-send:disabled { opacity:.4; cursor:not-allowed; }
+        .ins-wait { background:#fff; border-radius:12px; margin-top:20px; overflow:hidden; border:1px solid #e5e7eb; }
+        .ins-wait-head { padding:12px 16px; font-weight:700; }
 
         .ins-table-wrap { overflow-x:auto; }
         .ins-table { width:100%; border-collapse:collapse; font-size:14px; }
@@ -624,7 +799,7 @@ export default function InsurancePage({ role }) {
         .ins-preview-tag { font-size:11px; color:#9ca3af; }
         .ins-preview-total { padding:8px 12px; background:#f0fdf4; font-size:13px; font-weight:700; color:#16a34a; border-top:1px solid #bbf7d0; text-align:right; }
 
-        /* withdraw / refund */
+        /* refund */
         .ins-refund-info { background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:16px; }
         .ins-refund-row { display:flex; justify-content:space-between; align-items:center; }
         .ins-refund-amount { font-size:22px; font-weight:700; color:#dc2626; }

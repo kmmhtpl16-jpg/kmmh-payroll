@@ -52,7 +52,9 @@ export default function MonthSlip({ emp, year, month, agg, onClose }){
           else if(v.kind==="resign" && v.employee_id===emp.id) amt=Number(v.total_amount||0);
           if(amt==null) return;
           const label = v.kind==="resign" ? "เคลียเงินลาออก" : (v.cycle_date ? "รอบเสาร์ "+dShort(v.cycle_date) : "สิ้นเดือน");
-          pays.push({ label, amt, sort: v.kind==="resign" ? "9" : (v.cycle_date||"8"), approved: v.status==="approved" });
+          const ins=Number(ln?.insurance_withdraw||0);   // เบิกประกันงานที่โอนไปพร้อมกัน — ไม่ใช่เงินเดือน จึงบอกเป็นหมายเหตุ ไม่รวมใน amt
+          if(ln?.insurance_only) return;
+          pays.push({ label: ins>0 ? label+" (โอนพร้อมประกันงานอีก "+plain(ins)+")" : label, amt, sort: v.kind==="resign" ? "9" : (v.cycle_date||"8"), approved: v.status==="approved" });
         });
         pays.sort((a,b)=>a.sort<b.sort?-1:1);
 
