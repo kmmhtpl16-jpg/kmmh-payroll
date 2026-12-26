@@ -49,6 +49,14 @@ function todayStr() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+// รูปหลักฐานการแก้บิลจากแอปจัดส่ง (ถังส่วนตัว เปิดด้วยลิงก์ชั่วคราว) · เปิดแท็บก่อนขอลิงก์ กัน iPhone บล็อกหน้าต่าง
+async function openEvidence(path) {
+  const w = window.open("", "_blank");
+  const { data, error } = await supabase.storage.from("edit-evidence").createSignedUrl(path, 3600);
+  if (error || !data?.signedUrl) { if (w) w.close(); alert("เปิดรูปหลักฐานไม่ได้ เช็กเน็ตแล้วลองใหม่"); return; }
+  if (w) { w.opener = null; w.location.href = data.signedUrl; } else window.location.href = data.signedUrl;
+}
+
 export default function ExtraIncomePage({ role }) {
   const canEdit = role === "owner" || role === "hr";
 
@@ -489,6 +497,11 @@ export default function ExtraIncomePage({ role }) {
             {(Array.isArray(p.detail?.edits) ? p.detail.edits : []).map((e, i) => (
               <div key={i} style={{ fontSize: 12, color: "#8a4d00", background: "#fff7e6", borderRadius: 6, padding: "4px 8px", margin: "2px 0 4px" }}>
                 ✏️ {String(e?.date || "").split("-").reverse().join("/")} · {String(e?.bill || "")} · {String(e?.text || "")}
+                {(Array.isArray(e?.photos) ? e.photos : []).map((ph, k) => (
+                  <button key={k} type="button" onClick={() => openEvidence(String(ph))} style={{ marginLeft: 6, border: "none", background: "none", color: "#1d4ed8", textDecoration: "underline", cursor: "pointer", fontSize: 12, padding: 2 }}>
+                    📎 ดูรูปหลักฐาน {k + 1}
+                  </button>
+                ))}
               </div>
             ))}
             </div>
